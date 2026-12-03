@@ -52,7 +52,7 @@ export async function grantHubAccess(email) {
   if (!member) {
     // First visit: generateSessionToken creates the member with a random password.
     await step('grant_create_member_failed', () => authentication.generateSessionToken(email));
-    for (let attempt = 0; attempt < 5; attempt += 1) {
+    for (let attempt = 0; attempt < 15; attempt += 1) {
       await new Promise(resolve => setTimeout(resolve, 1000));
       member = await step('member_lookup_failed', () => findMemberByEmail(email));
       if (member && member._id) {

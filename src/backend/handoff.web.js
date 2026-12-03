@@ -31,6 +31,8 @@ export const exchangeHandoffToken = webMethod(Permissions.Anyone, async (token, 
   }
 
   let stage = 'read_configuration';
+  const startedAt = Date.now();
+  const elapsed = () => Date.now() - startedAt;
 
   try {
     const testEnabled = await readHandoffSecret('ErepioHandoffTestEnabled');
@@ -51,6 +53,7 @@ export const exchangeHandoffToken = webMethod(Permissions.Anyone, async (token, 
     }
 
     stage = 'php_exchange_request';
+    const exchangeStartedAt = Date.now();
     const response = await fetch(`${apiUrl.value.replace(/\/+$/, '')}/api/support-hub/wix/handoff/exchange`, {
       method: 'POST',
       headers: {
@@ -59,6 +62,10 @@ export const exchangeHandoffToken = webMethod(Permissions.Anyone, async (token, 
       },
       body: JSON.stringify({ token })
     });
+
+    // Diagnostic: status and timing only, never the token or response body.
+    console.log('Handoff exchange response:', response.status,
+      'exchange_ms:', Date.now() - exchangeStartedAt, 'total_ms:', elapsed());
 
     if (!response.ok) {
       throw handoffFailed(`php_http_${response.status}`);
@@ -77,8 +84,10 @@ export const exchangeHandoffToken = webMethod(Permissions.Anyone, async (token, 
     stage = 'wix_member_and_role_grant';
     const sessionToken = await grantHubAccess(email);
 
+    console.log('Handoff succeeded, total_ms:', elapsed());
     return { sessionToken };
   } catch (error) {
+    console.log('Handoff errored at stage:', stage, 'total_ms:', elapsed());
     if (error && error.message === 'Handoff failed') {
       throw error;
     }

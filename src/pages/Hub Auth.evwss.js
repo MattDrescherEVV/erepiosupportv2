@@ -27,17 +27,35 @@ $w.onReady(async function () {
       throw new Error('Access denied');
     }
 
-    await authentication.applySessionToken(result.sessionToken);
+    // Write the session markers BEFORE logging in. Once applySessionToken
+    // resolves the visitor is a logged-in member, and the masterPage timeout
+    // check logs out any member without a valid hubStart. Writing first closes
+    // that window, which was widest on a cold first load.
     const now = String(Date.now());
     session.setItem('hubStart', now);
     session.setItem('hubLastSeen', now);
+    session.setItem('hubHandoffAt', now);
+
+    await authentication.applySessionToken(result.sessionToken);
     wixLocationFrontend.to('https://www.erepio.info/');
   } catch (error) {
-    for (const key of ['hubStart', 'hubLastSeen']) {
-      try {
-        session.removeItem(key);
-      } catch {
-        console.error('Hub session storage unavailable');
+    // If the login itself went through, keep the markers: masterPage still
+    // enforces the session limits from hubStart. Clearing them here would
+    // leave a logged-in member with no markers, which masterPage logs out.
+    let loggedIn = false;
+    try {
+      loggedIn = authentication.loggedIn();
+    } catch {
+      loggedIn = false;
+    }
+
+    if (!loggedIn) {
+      for (const key of ['hubStart', 'hubLastSeen', 'hubHandoffAt']) {
+        try {
+          session.removeItem(key);
+        } catch {
+          console.error('Hub session storage unavailable');
+        }
       }
     }
     // No valid handoff: send the visitor to the Hub, where Wix's server-side
