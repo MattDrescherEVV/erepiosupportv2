@@ -37,6 +37,12 @@ $w.onReady(async function () {
     session.setItem('hubHandoffAt', now);
 
     await authentication.applySessionToken(result.sessionToken);
+    
+    // Wait 500ms for Wix to propagate the Hub role before redirecting.
+    // Without this, the first redirect on a cold load hits the role check
+    // before Wix's server has registered the new role.
+    await new Promise(resolve => setTimeout(resolve, 500));
+    
     wixLocationFrontend.to('https://www.erepio.info/');
   } catch (error) {
     // If the login itself went through, keep the markers: masterPage still
