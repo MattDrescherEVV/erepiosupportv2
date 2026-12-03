@@ -16,6 +16,7 @@ export const GRANT_TTL_MINUTES = 60;
 
 const AUTH = { suppressAuth: true };
 const elevatedQueryMembers = elevate(members.queryMembers);
+const elevatedCreateMember = elevate(members.createMember);
 
 // Runs one grant step and rethrows a fixed reason code if it fails.
 // Logs the step code plus Wix's error code/name only: never the email or tokens.
@@ -50,13 +51,17 @@ export async function grantHubAccess(email) {
   let member = await step('member_lookup_failed', () => findMemberByEmail(email));
 
   if (!member) {
-    // First visit: generateSessionToken creates the member with a random password.
-    await step('grant_create_member_failed', () => authentication.generateSessionToken(email));
-    for (let attempt = 0; attempt < 15; attempt += 1) {
-      await new Promise(resolve => setTimeout(resolve, 1000));
+    try {
+      // Use the created member directly. It may take time to appear in member searches.
+      const created = await step('grant_create_member_failed', () => elevatedCreateMember({
+        member: { loginEmail: email, privacyStatus: 'PRIVATE' }
+      }));
+      member = created.member ?? created;
+    } catch (error) {
+      // A concurrent handoff may have created the member after our lookup.
       member = await step('member_lookup_failed', () => findMemberByEmail(email));
-      if (member && member._id) {
-        break;
+      if (!member) {
+        throw error;
       }
     }
   }
