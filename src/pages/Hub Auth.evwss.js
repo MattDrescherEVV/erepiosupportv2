@@ -14,14 +14,14 @@ $w.onReady(async function () {
   initialized = true;
 
   try {
-    const token = wixLocationFrontend.query.token;
-    wixLocationFrontend.queryParams.remove(['token']);
+    const { token, env } = wixLocationFrontend.query;
+    wixLocationFrontend.queryParams.remove(['token', 'env']);
 
     if (typeof token !== 'string' || !token.trim()) {
       throw new Error('Access denied');
     }
 
-    const result = await exchangeHandoffToken(token);
+    const result = await exchangeHandoffToken(token, env);
 
     if (!result || typeof result.sessionToken !== 'string' || !result.sessionToken.trim()) {
       throw new Error('Access denied');

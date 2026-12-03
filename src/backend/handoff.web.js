@@ -6,6 +6,7 @@ import { grantHubAccess } from 'backend/hubAccess';
 
 const elevatedGetSecretValue = elevate(secrets.getSecretValue);
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const ENV_PATTERN = /^[a-z]+$/;
 
 const handoffFailed = (reason) => {
   // Logs a reason code only: never the token, secrets, or response body.
@@ -20,9 +21,13 @@ const readHandoffSecret = async (name) => {
     throw handoffFailed(`secret_lookup_failed_${name}`);
   }
 };
-export const exchangeHandoffToken = webMethod(Permissions.Anyone, async (token) => {
+export const exchangeHandoffToken = webMethod(Permissions.Anyone, async (token, env) => {
   if (typeof token !== 'string' || token.length < 20) {
     throw handoffFailed('bad_token_format');
+  }
+
+  if (env !== undefined && (typeof env !== 'string' || !ENV_PATTERN.test(env))) {
+    throw handoffFailed('bad_env_format');
   }
 
   let stage = 'read_configuration';
@@ -34,9 +39,10 @@ export const exchangeHandoffToken = webMethod(Permissions.Anyone, async (token) 
       throw handoffFailed('test_flag_not_true');
     }
 
+    const suffix = env ? `_${env}` : '';
     const [apiUrl, handoffSecret] = await Promise.all([
-      readHandoffSecret('ErepioApiUrl'),
-      readHandoffSecret('ErepioHandoffSecret')
+      readHandoffSecret(`ErepioApiUrl${suffix}`),
+      readHandoffSecret(`ErepioHandoffSecret${suffix}`)
     ]);
 
     if (typeof apiUrl.value !== 'string' || !apiUrl.value.startsWith('https://')
