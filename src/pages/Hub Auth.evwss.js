@@ -32,16 +32,15 @@ $w.onReady(async function () {
     markersStarted = true;
     session.setItem('hubStart', now);
     session.setItem('hubLastSeen', now);
-    session.setItem('hubHandoffAt', now);
-
     await authentication.applySessionToken(result.sessionToken);
-    
-    await new Promise(resolve => setTimeout(resolve, 500));
-    
-    wixLocationFrontend.to('https://www.erepio.info/');
   } catch {
-    if (markersStarted) {
-      for (const key of ['hubStart', 'hubLastSeen', 'hubHandoffAt']) {
+    let loggedIn = false;
+    try {
+      loggedIn = authentication.loggedIn();
+    } catch {}
+
+    if (markersStarted && !loggedIn) {
+      for (const key of ['hubStart', 'hubLastSeen']) {
         try {
           session.removeItem(key);
         } catch {
@@ -49,6 +48,7 @@ $w.onReady(async function () {
         }
       }
     }
-    wixLocationFrontend.to('https://www.erepio.info/');
   }
+
+  wixLocationFrontend.to('https://www.erepio.info/');
 });
