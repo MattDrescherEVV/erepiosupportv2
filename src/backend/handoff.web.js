@@ -9,7 +9,6 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ENV_PATTERN = /^[a-z]+$/;
 
 const handoffFailed = (reason) => {
-  // Logs a reason code only: never the token, secrets, or response body.
   console.error('Handoff failed:', reason || 'unknown');
   return new Error('Handoff failed');
 };
@@ -21,6 +20,7 @@ const readHandoffSecret = async (name) => {
     throw handoffFailed(`secret_lookup_failed_${name}`);
   }
 };
+
 export const exchangeHandoffToken = webMethod(Permissions.Anyone, async (token, env) => {
   if (typeof token !== 'string' || token.length < 20) {
     throw handoffFailed('bad_token_format');
@@ -82,8 +82,6 @@ export const exchangeHandoffToken = webMethod(Permissions.Anyone, async (token, 
     if (error && error.message === 'Handoff failed') {
       throw error;
     }
-    // Only fixed reason codes are logged; raw exception messages could carry
-    // URLs, emails or other request details.
     const STEP_CODE = /^(grant|member)_[a-z_]+$/;
     const reason = error && typeof error.message === 'string' && STEP_CODE.test(error.message)
       ? error.message
