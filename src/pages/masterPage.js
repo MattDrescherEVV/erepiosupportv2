@@ -6,26 +6,11 @@ import wixWindowFrontend from 'wix-window-frontend';
 let loggingOut = false;
 let lastActivityWrite = 0;
 
-// Skip the missing-marker logout for this long after a /hubauth handoff, so a
-// slow first load cannot log the member out while the markers are being written.
-const HANDOFF_GRACE_MS = 10 * 1000;
-
-/** @param {number} now */
-function inHandoffGrace(now) {
-  const handoffAt = Number(session.getItem('hubHandoffAt'));
-  return Number.isFinite(handoffAt) && handoffAt > 0 && handoffAt <= now
-    && now - handoffAt < HANDOFF_GRACE_MS;
-}
-
-/** @param {string} [reason] */
-async function endHubSession(reason) {
+async function endHubSession() {
   if (loggingOut) return;
   loggingOut = true;
 
-  // Diagnostic: reason code only, no member details.
-  console.log('Hub session ended:', reason || 'unknown', 'path:', wixLocationFrontend.path.join('/'));
-
-  for (const key of ['hubStart', 'hubLastSeen', 'hubHandoffAt']) {
+  for (const key of ['hubStart', 'hubLastSeen']) {
     try {
       session.removeItem(key);
     } catch {
@@ -54,19 +39,15 @@ function recordActivity(force = false) {
       || !Number.isFinite(lastSeen) || lastSeen <= 0 || lastSeen > now;
 
     if (markersMissing) {
-      if (inHandoffGrace(now)) {
-        console.log('Hub session markers missing during handoff grace period; check skipped');
-        return;
-      }
-      void endHubSession('markers_missing');
+      void endHubSession();
       return;
     }
     if (now - start > 2 * 60 * 60 * 1000) {
-      void endHubSession('max_session_exceeded');
+      void endHubSession();
       return;
     }
     if (now - lastSeen > 15 * 60 * 1000) {
-      void endHubSession('idle_timeout');
+      void endHubSession();
       return;
     }
 
@@ -75,7 +56,7 @@ function recordActivity(force = false) {
       lastActivityWrite = now;
     }
   } catch {
-    void endHubSession('storage_error');
+    void endHubSession();
   }
 }
 
