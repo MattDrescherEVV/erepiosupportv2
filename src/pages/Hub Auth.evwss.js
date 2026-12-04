@@ -12,36 +12,43 @@ $w.onReady(async function () {
   }
 
   initialized = true;
+  let markersStarted = false;
 
   try {
-    const token = wixLocationFrontend.query.token;
-    wixLocationFrontend.queryParams.remove(['token']);
+    const { token, env } = wixLocationFrontend.query;
+    wixLocationFrontend.queryParams.remove(['token', 'env']);
 
     if (typeof token !== 'string' || !token.trim()) {
       throw new Error('Access denied');
     }
 
-    const result = await exchangeHandoffToken(token);
+    const result = await exchangeHandoffToken(token, env);
 
     if (!result || typeof result.sessionToken !== 'string' || !result.sessionToken.trim()) {
       throw new Error('Access denied');
     }
 
-    await authentication.applySessionToken(result.sessionToken);
     const now = String(Date.now());
+    markersStarted = true;
     session.setItem('hubStart', now);
     session.setItem('hubLastSeen', now);
-    wixLocationFrontend.to('https://www.erepio.info/');
-  } catch (error) {
-    for (const key of ['hubStart', 'hubLastSeen']) {
-      try {
-        session.removeItem(key);
-      } catch {
-        console.error('Hub session storage unavailable');
+    await authentication.applySessionToken(result.sessionToken);
+  } catch {
+    let loggedIn = false;
+    try {
+      loggedIn = authentication.loggedIn();
+    } catch {}
+
+    if (markersStarted && !loggedIn) {
+      for (const key of ['hubStart', 'hubLastSeen']) {
+        try {
+          session.removeItem(key);
+        } catch {
+          console.error('Hub session storage unavailable');
+        }
       }
     }
-    // No valid handoff: send the visitor to the Hub, where Wix's server-side
-    // role check withholds the page and shows the Restricted Access screen.
-    wixLocationFrontend.to('https://www.erepio.info/');
   }
+
+  wixLocationFrontend.to('https://www.erepio.info/');
 });

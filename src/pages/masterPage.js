@@ -31,13 +31,22 @@ function recordActivity(force = false) {
 
   const now = Date.now();
   try {
+    if (!authentication.loggedIn()) return;
+
     const start = Number(session.getItem('hubStart'));
     const lastSeen = Number(session.getItem('hubLastSeen'));
-    if (authentication.loggedIn()
-      && (!Number.isFinite(start) || start <= 0 || start > now
-        || !Number.isFinite(lastSeen) || lastSeen <= 0 || lastSeen > now
-        || now - start > 2 * 60 * 60 * 1000
-        || now - lastSeen > 15 * 60 * 1000)) {
+    const markersMissing = !Number.isFinite(start) || start <= 0 || start > now
+      || !Number.isFinite(lastSeen) || lastSeen <= 0 || lastSeen > now;
+
+    if (markersMissing) {
+      void endHubSession();
+      return;
+    }
+    if (now - start > 2 * 60 * 60 * 1000) {
+      void endHubSession();
+      return;
+    }
+    if (now - lastSeen > 15 * 60 * 1000) {
       void endHubSession();
       return;
     }
@@ -52,7 +61,7 @@ function recordActivity(force = false) {
 }
 
 // Site paths only (e.g. "/create-a-plan"); blocks external URLs and javascript: links.
-const SAFE_PATH = /^\/[A-Za-z0-9\-_/]*$/;
+const SAFE_PATH = /^\/(?!\/)[A-Za-z0-9\-_/]*$/;
 
 // Header search box (HTML embed #html2). Enter sends {erepioSearch: query};
 // we open the Help Search page with the query in the URL.
