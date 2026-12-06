@@ -10,6 +10,13 @@ export const GRANT_TTL_MINUTES = 60;
 const AUTH = { suppressAuth: true };
 const elevatedQueryMembers = elevate(members.queryMembers);
 const elevatedCreateMember = elevate(members.createMember);
+const elevatedGetMember = elevate(members.getMember);
+
+// A brand-new member can take a few seconds to be approved and findable.
+// One shared limit for approving + confirming. Keep it under Wix's ~14s
+// backend call limit, which also has to cover the erepio token check.
+const APPROVAL_WAIT_MS = 10000;
+const APPROVAL_CHECK_INTERVAL_MS = 500;
 
 async function step(code, fn) {
   try {
@@ -54,8 +61,12 @@ export async function grantHubAccess(email) {
     throw new Error('member_blocked');
   }
 
-  if (member.status === 'PENDING' || member.status === 'APPLICANT') {
-    await step('grant_approve_failed', () => authentication.approveByEmail(email));
+  // New members are not approved yet. Approve them and wait until Wix shows
+  // them as approved, so the session token below gives access on this click.
+  if (member.status !== 'APPROVED') {
+    const deadline = Date.now() + APPROVAL_WAIT_MS;
+    await approveWithRetry(email, deadline);
+    await waitUntilApproved(member._id, deadline);
   }
 
   await step('grant_assign_role_failed', () => authorization.assignRole(HUB_ROLE_ID, member._id, AUTH));
@@ -67,6 +78,42 @@ export async function grantHubAccess(email) {
   }, AUTH));
 
   return step('grant_session_token_failed', () => authentication.generateSessionToken(email));
+}
+
+async function approveWithRetry(email, deadline) {
+  while (true) {
+    try {
+      await authentication.approveByEmail(email);
+      return;
+    } catch (error) {
+      if (Date.now() >= deadline) {
+        const detail = error && (error.code || error.name) ? String(error.code || error.name) : 'unknown';
+        console.error('Grant step failed:', 'grant_approve_failed', detail);
+        return;
+      }
+    }
+    await sleep(APPROVAL_CHECK_INTERVAL_MS);
+  }
+}
+
+async function waitUntilApproved(memberId, deadline) {
+  while (Date.now() < deadline) {
+    try {
+      const member = await elevatedGetMember(memberId);
+      if (member && member.status === 'APPROVED') {
+        return;
+      }
+    } catch {
+      // Brand-new member may not be readable yet; check again.
+    }
+    await sleep(APPROVAL_CHECK_INTERVAL_MS);
+  }
+
+  console.error('Grant step failed:', 'member_not_approved_in_time', 'timeout');
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export async function expireHubAccess() {
