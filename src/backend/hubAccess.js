@@ -18,6 +18,7 @@ const AUTH = { suppressAuth: true };
 const elevatedQueryMembers = elevate(members.queryMembers);
 const elevatedCreateMember = elevate(members.createMember);
 const elevatedGetMember = elevate(members.getMember);
+const elevatedDeleteMember = elevate(members.deleteMember);
 
 // A brand-new member can take a few seconds to be approved and findable.
 // One shared limit for approving + confirming. Keep it under Wix's ~14s
@@ -95,10 +96,14 @@ export async function grantHubAccess(email, { deferNewSession = false, allowProv
 
   await step('grant_assign_role_failed', () => authorization.assignRole(HUB_ROLE_ID, member._id, AUTH));
 
+  // Remember whether the handoff created this member, across repeat clicks,
+  // so expiry erases only members the handoff made.
+  const existingGrant = await step('grant_record_failed', () => wixData.get(GRANTS_COLLECTION, member._id, AUTH));
   await step('grant_record_failed', () => wixData.save(GRANTS_COLLECTION, {
     _id: member._id,
     memberId: member._id,
-    grantedAt: new Date()
+    grantedAt: new Date(),
+    createdByHandoff: provisioned || existingGrant?.createdByHandoff === true
   }, AUTH));
 
   if (provisioned && deferNewSession) {
@@ -149,9 +154,10 @@ function sleep(ms) {
 }
 
 /**
- * Scheduled job (see jobs.config): removes the Hub role from every grant
- * older than GRANT_TTL_MINUTES. After that the member sees Restricted Access
- * until they come back through Erepio's Help / Feedback button.
+ * Scheduled job (see jobs.config): ends every grant older than GRANT_TTL_MINUTES.
+ * Members the handoff created are deleted; members who existed before only lose
+ * the Hub role. After that the person sees Restricted Access until they come
+ * back through Erepio's Help / Feedback button.
  */
 export async function expireHubAccess() {
   const cutoff = new Date(Date.now() - GRANT_TTL_MINUTES * 60 * 1000);
@@ -169,11 +175,23 @@ export async function expireHubAccess() {
     }
 
     for (const grant of page.items) {
-      try {
-        await authorization.removeRole(HUB_ROLE_ID, grant.memberId, AUTH);
-      } catch (error) {
-        // Role may already be gone (member deleted or role removed manually).
-        console.warn('removeRole failed', grant.memberId);
+      let deleted = false;
+      if (grant.createdByHandoff === true) {
+        try {
+          await elevatedDeleteMember(grant.memberId);
+          deleted = true;
+        } catch (error) {
+          // Member may already be gone; fall back to removing the role.
+          console.warn('deleteMember failed', grant.memberId);
+        }
+      }
+      if (!deleted) {
+        try {
+          await authorization.removeRole(HUB_ROLE_ID, grant.memberId, AUTH);
+        } catch (error) {
+          // Role may already be gone (member deleted or role removed manually).
+          console.warn('removeRole failed', grant.memberId);
+        }
       }
       await wixData.remove(GRANTS_COLLECTION, grant._id, AUTH);
       removed += 1;
