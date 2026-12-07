@@ -17,6 +17,13 @@ export const GRANT_TTL_MINUTES = 60;
 const AUTH = { suppressAuth: true };
 const elevatedQueryMembers = elevate(members.queryMembers);
 const elevatedCreateMember = elevate(members.createMember);
+const elevatedGetMember = elevate(members.getMember);
+
+// A brand-new member can take a few seconds to be approved and findable.
+// One shared limit for approving + confirming. Keep it under Wix's ~14s
+// backend call limit, which also has to cover the erepio token check.
+const APPROVAL_WAIT_MS = 10000;
+const APPROVAL_CHECK_INTERVAL_MS = 500;
 
 // Runs one grant step and rethrows a fixed reason code if it fails.
 // Logs the step code plus Wix's error code/name only: never the email or tokens.
@@ -47,15 +54,17 @@ async function findMemberByEmail(email) {
  * BEFORE the session token is generated, so the session the browser receives
  * already has access to Support Home.
  */
-export async function grantHubAccess(email) {
+export async function grantHubAccess(email, { deferNewSession = false, allowProvisioning = true } = {}) {
   let member = await step('member_lookup_failed', () => findMemberByEmail(email));
 
-  if (!member) {
+  let provisioned = false;
+  if (!member && allowProvisioning) {
     try {
       const created = await step('grant_create_member_failed', () => elevatedCreateMember({
         member: { loginEmail: email, privacyStatus: 'PRIVATE' }
       }));
       member = created.member ?? created;
+      provisioned = true;
     } catch (error) {
       member = await step('member_lookup_failed', () => findMemberByEmail(email));
       if (!member) {
@@ -72,10 +81,16 @@ export async function grantHubAccess(email) {
     throw new Error('member_blocked');
   }
 
-  // Site signup requires manual approval, so a first-time member starts PENDING.
-  // A verified Erepio handoff is the approval.
-  if (member.status === 'PENDING' || member.status === 'APPLICANT') {
-    await step('grant_approve_failed', () => authentication.approveByEmail(email));
+  // Site signup requires manual approval, so a first-time member is not approved yet.
+  // A verified Erepio handoff is the approval. Wait until Wix shows the member as
+  // approved, so the session token below gives access on this first click.
+  if (member.status !== 'APPROVED') {
+    const deadline = Date.now() + APPROVAL_WAIT_MS;
+    await approveWithRetry(email, deadline);
+    const approved = await waitUntilApproved(member._id, deadline);
+    if (!approved && (deferNewSession || !allowProvisioning)) {
+      throw new Error('member_not_approved');
+    }
   }
 
   await step('grant_assign_role_failed', () => authorization.assignRole(HUB_ROLE_ID, member._id, AUTH));
@@ -86,7 +101,51 @@ export async function grantHubAccess(email) {
     grantedAt: new Date()
   }, AUTH));
 
+  if (provisioned && deferNewSession) {
+    return null;
+  }
+
   return step('grant_session_token_failed', () => authentication.generateSessionToken(email));
+}
+
+async function approveWithRetry(email, deadline) {
+  while (true) {
+    try {
+      await authentication.approveByEmail(email);
+      return;
+    } catch (error) {
+      if (Date.now() >= deadline) {
+        const detail = error && (error.code || error.name) ? String(error.code || error.name) : 'unknown';
+        console.error('Grant step failed:', 'grant_approve_failed', detail);
+        return;
+      }
+    }
+    await sleep(APPROVAL_CHECK_INTERVAL_MS);
+  }
+}
+
+async function waitUntilApproved(memberId, deadline) {
+  while (Date.now() < deadline) {
+    try {
+      const member = await elevatedGetMember(memberId);
+      if (member?.status === 'APPROVED') {
+        return true;
+      }
+      if (member?.status === 'BLOCKED') {
+        return false;
+      }
+    } catch {
+      // Brand-new member may not be readable yet; check again.
+    }
+    await sleep(APPROVAL_CHECK_INTERVAL_MS);
+  }
+
+  console.error('Grant step failed:', 'member_not_approved_in_time', 'timeout');
+  return false;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /**
