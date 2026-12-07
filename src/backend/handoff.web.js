@@ -56,9 +56,11 @@ export const exchangeHandoffToken = webMethod(Permissions.Anyone, async (token, 
     throw handoffFailed('bad_token_format');
   }
 
-  const envName = normalizeEnv(env);
+  let envName = normalizeEnv(env);
   if (envName === null) {
-    throw handoffFailed(`bad_env_format: ${describeEnv(env)}`);
+    // Not usable as a secret suffix: sign in with this site's default erepio settings.
+    console.warn('Handoff env ignored:', describeEnv(env));
+    envName = undefined;
   }
 
   let stage = 'read_configuration';
@@ -70,11 +72,31 @@ export const exchangeHandoffToken = webMethod(Permissions.Anyone, async (token, 
       throw handoffFailed('test_flag_not_true');
     }
 
-    const suffix = envName ? `_${envName}` : '';
-    const [apiUrl, handoffSecret] = await Promise.all([
-      readHandoffSecret(`ErepioApiUrl${suffix}`),
-      readHandoffSecret(`ErepioHandoffSecret${suffix}`)
-    ]);
+    let apiUrl;
+    let handoffSecret;
+
+    // env-specific settings (ErepioApiUrl_<env>) are optional. If this site does
+    // not have them, use the default ErepioApiUrl / ErepioHandoffSecret instead
+    // of failing the login.
+    if (envName) {
+      try {
+        [apiUrl, handoffSecret] = await Promise.all([
+          elevatedGetSecretValue(`ErepioApiUrl_${envName}`),
+          elevatedGetSecretValue(`ErepioHandoffSecret_${envName}`)
+        ]);
+      } catch {
+        console.warn('Handoff env has no settings on this site, using defaults:', envName);
+        apiUrl = undefined;
+        handoffSecret = undefined;
+      }
+    }
+
+    if (!apiUrl || !handoffSecret) {
+      [apiUrl, handoffSecret] = await Promise.all([
+        readHandoffSecret('ErepioApiUrl'),
+        readHandoffSecret('ErepioHandoffSecret')
+      ]);
+    }
 
     if (typeof apiUrl.value !== 'string' || !apiUrl.value.startsWith('https://')
       || typeof handoffSecret.value !== 'string' || !handoffSecret.value) {
