@@ -23,7 +23,7 @@ const readHandoffSecret = async (name) => {
 };
 
 export const exchangeHandoffToken = webMethod(Permissions.Anyone, async (token, env) => {
-  if (typeof token !== 'string' || token.length < 20) {
+  if (typeof token !== 'string' || token.length < 20 || token.includes('.')) {
     throw handoffFailed('bad_token_format');
   }
 
@@ -51,34 +51,53 @@ export const exchangeHandoffToken = webMethod(Permissions.Anyone, async (token, 
       throw handoffFailed('bad_url_or_secret_config');
     }
 
-    stage = 'php_exchange_request';
-    const response = await fetch(`${apiUrl.value.replace(/\/+$/, '')}/api/support-hub/wix/handoff/exchange`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Wix-Handoff-Secret': handoffSecret.value
-      },
-      body: JSON.stringify({ token })
-    });
+    const exchange = async (exchangeToken, requestContinuation = false) => {
+      stage = 'php_exchange_request';
+      const response = await fetch(`${apiUrl.value.replace(/\/+$/, '')}/api/support-hub/wix/handoff/exchange`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Wix-Handoff-Secret': handoffSecret.value
+        },
+        body: JSON.stringify({ token: exchangeToken, request_continuation: requestContinuation })
+      });
 
-    if (!response.ok) {
-      throw handoffFailed(`php_http_${response.status}`);
-    }
+      if (!response.ok) {
+        throw handoffFailed(`php_http_${response.status}`);
+      }
 
-    stage = 'php_exchange_response_json';
-    const result = await response.json();
-    const email = result && result.user && typeof result.user.email === 'string'
-      ? result.user.email.trim().toLowerCase()
+      stage = 'php_exchange_response_json';
+      return response.json();
+    };
+
+    const completeHandoff = async (result, deferNewSession, allowProvisioning = true) => {
+      const email = result && result.user && typeof result.user.email === 'string'
+        ? result.user.email.trim().toLowerCase()
+        : '';
+
+      if (!result || result.authorized !== true || !EMAIL_PATTERN.test(email)) {
+        throw handoffFailed('php_not_authorized_or_no_email');
+      }
+
+      stage = 'wix_member_and_role_grant';
+      return grantHubAccess(email, { deferNewSession, allowProvisioning });
+    };
+
+    const first = await exchange(token, true);
+    const continuation = typeof first?.continuation === 'string' && first.continuation.startsWith('continue.')
+      ? first.continuation
       : '';
-
-    if (!result || result.authorized !== true || !EMAIL_PATTERN.test(email)) {
-      throw handoffFailed('php_not_authorized_or_no_email');
+    const sessionToken = await completeHandoff(first, Boolean(continuation));
+    if (sessionToken !== null) {
+      return { sessionToken };
     }
 
-    stage = 'wix_member_and_role_grant';
-    const sessionToken = await grantHubAccess(email);
+    const next = await exchange(continuation);
+    if (typeof next?.handoff_token !== 'string' || !next.handoff_token.startsWith('second.')) {
+      throw handoffFailed('bad_second_handoff_token');
+    }
 
-    return { sessionToken };
+    return { sessionToken: await completeHandoff(await exchange(next.handoff_token), false, false) };
   } catch (error) {
     if (error && error.message === 'Handoff failed') {
       throw error;

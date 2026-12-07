@@ -54,15 +54,17 @@ async function findMemberByEmail(email) {
  * BEFORE the session token is generated, so the session the browser receives
  * already has access to Support Home.
  */
-export async function grantHubAccess(email) {
+export async function grantHubAccess(email, { deferNewSession = false, allowProvisioning = true } = {}) {
   let member = await step('member_lookup_failed', () => findMemberByEmail(email));
 
-  if (!member) {
+  let provisioned = false;
+  if (!member && allowProvisioning) {
     try {
       const created = await step('grant_create_member_failed', () => elevatedCreateMember({
         member: { loginEmail: email, privacyStatus: 'PRIVATE' }
       }));
       member = created.member ?? created;
+      provisioned = true;
     } catch (error) {
       member = await step('member_lookup_failed', () => findMemberByEmail(email));
       if (!member) {
@@ -85,7 +87,10 @@ export async function grantHubAccess(email) {
   if (member.status !== 'APPROVED') {
     const deadline = Date.now() + APPROVAL_WAIT_MS;
     await approveWithRetry(email, deadline);
-    await waitUntilApproved(member._id, deadline);
+    const approved = await waitUntilApproved(member._id, deadline);
+    if (!approved && (deferNewSession || !allowProvisioning)) {
+      throw new Error('member_not_approved');
+    }
   }
 
   await step('grant_assign_role_failed', () => authorization.assignRole(HUB_ROLE_ID, member._id, AUTH));
@@ -95,6 +100,10 @@ export async function grantHubAccess(email) {
     memberId: member._id,
     grantedAt: new Date()
   }, AUTH));
+
+  if (provisioned && deferNewSession) {
+    return null;
+  }
 
   return step('grant_session_token_failed', () => authentication.generateSessionToken(email));
 }
@@ -119,8 +128,11 @@ async function waitUntilApproved(memberId, deadline) {
   while (Date.now() < deadline) {
     try {
       const member = await elevatedGetMember(memberId);
-      if (member && member.status === 'APPROVED') {
-        return;
+      if (member?.status === 'APPROVED') {
+        return true;
+      }
+      if (member?.status === 'BLOCKED') {
+        return false;
       }
     } catch {
       // Brand-new member may not be readable yet; check again.
@@ -129,6 +141,7 @@ async function waitUntilApproved(memberId, deadline) {
   }
 
   console.error('Grant step failed:', 'member_not_approved_in_time', 'timeout');
+  return false;
 }
 
 function sleep(ms) {
