@@ -6,7 +6,36 @@ import { grantHubAccess } from 'backend/hubAccess';
 
 const elevatedGetSecretValue = elevate(secrets.getSecretValue);
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const ENV_PATTERN = /^[a-z]+$/;
+// erepio adds env=<WIX_HANDOFF_ENV> to the handoff link. Secret names use it as a
+// suffix (ErepioApiUrl_<env>), so only lowercase letters, digits and _ are allowed.
+const ENV_PATTERN = /^[a-z0-9_]{1,32}$/;
+
+// Accepts harmless formatting differences in env (capital letters, spaces, an
+// empty value, or env repeated in the link) instead of failing the login.
+// Returns undefined for "no env", null when the value cannot be used.
+const normalizeEnv = (env) => {
+  const raw = Array.isArray(env) ? env[env.length - 1] : env;
+  if (raw === undefined || raw === null) {
+    return undefined;
+  }
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const value = raw.trim().toLowerCase();
+  if (value === '') {
+    return undefined;
+  }
+  return ENV_PATTERN.test(value) ? value : null;
+};
+
+// env is a public URL setting, not a secret: log a short, cleaned copy so a
+// misconfigured WIX_HANDOFF_ENV can be spotted in Wix Logs.
+const describeEnv = (env) => {
+  if (typeof env !== 'string') {
+    return Array.isArray(env) ? 'array' : typeof env;
+  }
+  return env.slice(0, 32).replace(/[^A-Za-z0-9_-]/g, '?');
+};
 
 const handoffFailed = (reason) => {
   // Logs a reason code only: never the token, secrets, or response body.
@@ -27,8 +56,9 @@ export const exchangeHandoffToken = webMethod(Permissions.Anyone, async (token, 
     throw handoffFailed('bad_token_format');
   }
 
-  if (env !== undefined && (typeof env !== 'string' || !ENV_PATTERN.test(env))) {
-    throw handoffFailed('bad_env_format');
+  const envName = normalizeEnv(env);
+  if (envName === null) {
+    throw handoffFailed(`bad_env_format: ${describeEnv(env)}`);
   }
 
   let stage = 'read_configuration';
@@ -40,7 +70,7 @@ export const exchangeHandoffToken = webMethod(Permissions.Anyone, async (token, 
       throw handoffFailed('test_flag_not_true');
     }
 
-    const suffix = env ? `_${env}` : '';
+    const suffix = envName ? `_${envName}` : '';
     const [apiUrl, handoffSecret] = await Promise.all([
       readHandoffSecret(`ErepioApiUrl${suffix}`),
       readHandoffSecret(`ErepioHandoffSecret${suffix}`)
