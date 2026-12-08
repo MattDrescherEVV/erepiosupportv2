@@ -14,6 +14,10 @@ export const GRANTS_COLLECTION = 'HubAccessGrants';
 // access ends between GRANT_TTL_MINUTES and GRANT_TTL_MINUTES + 60 minutes.
 export const GRANT_TTL_MINUTES = 60;
 
+// Pass 2 can run about a second after pass 1 created the member, before
+// Wix's member search can find them. Keep looking this long before failing.
+const PASS2_LOOKUP_WAIT_MS = 4000;
+
 const AUTH = { suppressAuth: true };
 const elevatedQueryMembers = elevate(members.queryMembers);
 const elevatedCreateMember = elevate(members.createMember);
@@ -57,6 +61,14 @@ async function findMemberByEmail(email) {
  */
 export async function grantHubAccess(email, { deferNewSession = false, allowProvisioning = true } = {}) {
   let member = await step('member_lookup_failed', () => findMemberByEmail(email));
+
+  if (!member && !allowProvisioning) {
+    const lookupDeadline = Date.now() + PASS2_LOOKUP_WAIT_MS;
+    while (!member && Date.now() < lookupDeadline) {
+      await sleep(APPROVAL_CHECK_INTERVAL_MS);
+      member = await step('member_lookup_failed', () => findMemberByEmail(email));
+    }
+  }
 
   let provisioned = false;
   if (!member && allowProvisioning) {
