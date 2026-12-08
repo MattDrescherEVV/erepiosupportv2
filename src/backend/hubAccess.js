@@ -23,7 +23,7 @@ const elevatedDeleteMember = elevate(members.deleteMember);
 // A brand-new member can take a few seconds to be approved and findable.
 // One shared limit for approving + confirming. Keep it under Wix's ~14s
 // backend call limit, which also has to cover the erepio token check.
-const APPROVAL_WAIT_MS = 10000;
+const APPROVAL_WAIT_MS = 6000;
 const APPROVAL_CHECK_INTERVAL_MS = 500;
 
 // Runs one grant step and rethrows a fixed reason code if it fails.
@@ -85,12 +85,21 @@ export async function grantHubAccess(email, { deferNewSession = false, allowProv
   // Site signup requires manual approval, so a first-time member is not approved yet.
   // A verified Erepio handoff is the approval. Wait until Wix shows the member as
   // approved, so the session token below gives access on this first click.
-  if (member.status !== 'APPROVED') {
+  if (member.status !== 'APPROVED' && allowProvisioning) {
     const deadline = Date.now() + APPROVAL_WAIT_MS;
     await approveWithRetry(email, deadline);
     const approved = await waitUntilApproved(member._id, deadline);
-    if (!approved && (deferNewSession || !allowProvisioning)) {
-      throw new Error('member_not_approved');
+    if (!approved) {
+      let status = 'unknown';
+      try {
+        status = (await elevatedGetMember(member._id))?.status ?? 'unknown';
+      } catch {
+        // Status could not be read; continue as not approved.
+      }
+      if (status === 'BLOCKED') {
+        throw new Error('member_blocked');
+      }
+      console.warn(`hubAccess: member ${member._id} not APPROVED after ${APPROVAL_WAIT_MS}ms (status: ${status}). Continuing to assign role.`);
     }
   }
 
@@ -98,7 +107,12 @@ export async function grantHubAccess(email, { deferNewSession = false, allowProv
 
   // Remember whether the handoff created this member, across repeat clicks,
   // so expiry erases only members the handoff made.
-  const existingGrant = await step('grant_record_failed', () => wixData.get(GRANTS_COLLECTION, member._id, AUTH));
+  let existingGrant = null;
+  try {
+    existingGrant = await wixData.get(GRANTS_COLLECTION, member._id, AUTH);
+  } catch {
+    existingGrant = null;
+  }
   await step('grant_record_failed', () => wixData.save(GRANTS_COLLECTION, {
     _id: member._id,
     memberId: member._id,
