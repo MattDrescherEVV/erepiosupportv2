@@ -59,8 +59,16 @@ async function findMemberByEmail(email) {
  * BEFORE the session token is generated, so the session the browser receives
  * already has access to Support Home.
  */
-export async function grantHubAccess(email, { deferNewSession = false, allowProvisioning = true } = {}) {
-  let member = await step('member_lookup_failed', () => findMemberByEmail(email));
+export async function grantHubAccess(email, { deferNewSession = false, allowProvisioning = true, memberId = null } = {}) {
+  // Pass 2 gets the ID of the member pass 1 created in this same handoff and reads it
+  // by ID: Wix's email search can miss a brand-new member for 10+ seconds.
+  let member = memberId
+    ? await step('member_lookup_failed', () => elevatedGetMember(memberId, { fieldsets: ['FULL'] }))
+    : await step('member_lookup_failed', () => findMemberByEmail(email));
+
+  if (memberId && typeof member?.loginEmail === 'string' && member.loginEmail.trim().toLowerCase() !== email) {
+    throw new Error('member_email_mismatch');
+  }
 
   if (!member && !allowProvisioning) {
     const lookupDeadline = Date.now() + PASS2_LOOKUP_WAIT_MS;
@@ -133,7 +141,7 @@ export async function grantHubAccess(email, { deferNewSession = false, allowProv
   }, AUTH));
 
   if (provisioned && deferNewSession) {
-    return null;
+    return { deferredMemberId: member._id, email };
   }
 
   return step('grant_session_token_failed', () => authentication.generateSessionToken(email));

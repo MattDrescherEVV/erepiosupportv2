@@ -101,7 +101,7 @@ export const exchangeHandoffToken = webMethod(Permissions.Anyone, async (token, 
       return response.json();
     };
 
-    const completeHandoff = async (result, deferNewSession, allowProvisioning = true) => {
+    const completeHandoff = async (result, deferNewSession, allowProvisioning = true, pass1 = null) => {
       const email = result && result.user && typeof result.user.email === 'string'
         ? result.user.email.trim().toLowerCase()
         : '';
@@ -110,17 +110,22 @@ export const exchangeHandoffToken = webMethod(Permissions.Anyone, async (token, 
         throw handoffFailed('php_not_authorized_or_no_email');
       }
 
+      // Pass 2 reuses the member pass 1 created in this same call: it must be the same person.
+      if (pass1 && email !== pass1.email) {
+        throw handoffFailed('pass2_email_mismatch');
+      }
+
       stage = 'wix_member_and_role_grant';
-      return grantHubAccess(email, { deferNewSession, allowProvisioning });
+      return grantHubAccess(email, { deferNewSession, allowProvisioning, memberId: pass1?.memberId });
     };
 
     const first = await exchange(token, true);
     const continuation = typeof first?.continuation === 'string' && first.continuation.startsWith('continue.')
       ? first.continuation
       : '';
-    const sessionToken = await completeHandoff(first, Boolean(continuation));
-    if (sessionToken !== null) {
-      return { sessionToken };
+    const firstResult = await completeHandoff(first, Boolean(continuation));
+    if (!firstResult?.deferredMemberId) {
+      return { sessionToken: firstResult };
     }
 
     const next = await exchange(continuation);
@@ -128,7 +133,8 @@ export const exchangeHandoffToken = webMethod(Permissions.Anyone, async (token, 
       throw handoffFailed('bad_second_handoff_token');
     }
 
-    return { sessionToken: await completeHandoff(await exchange(next.handoff_token), false, false) };
+    return { sessionToken: await completeHandoff(await exchange(next.handoff_token), false, false,
+      { memberId: firstResult.deferredMemberId, email: firstResult.email }) };
   } catch (error) {
     if (error && error.message === 'Handoff failed') {
       throw error;
